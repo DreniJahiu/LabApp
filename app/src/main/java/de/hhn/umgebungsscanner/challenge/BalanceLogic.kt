@@ -2,6 +2,8 @@ package de.hhn.umgebungsscanner.challenge
 
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -38,6 +40,13 @@ class BalanceLogic(
 ) {
     private val wind = WindSettings.forLevel(config.windLevel)
 
+    companion object{
+        private const val MAX_DT_SECONDS = 0.1f
+        private const val FRICTION_PER_SECOND = 1.5f
+    }
+
+
+
     /** Radius der Spielfläche in dp. Wird von der UI gesetzt, sobald die Größe bekannt ist. */
     var arenaRadiusDp: Float = 160f
     var ballRadiusDp: Float = 22f
@@ -49,6 +58,7 @@ class BalanceLogic(
     private var holdTime = 0f
     private var elapsed = 0f
     private var won = false
+    private var nextGustIn = nextGustInterval()
 
     init {
         reset()
@@ -77,6 +87,8 @@ class BalanceLogic(
     fun onRotation(omegaX: Float, omegaY: Float, dt: Float) {
         // TODO (Teil B): Drehung in Geschwindigkeit umrechnen (v += ω · k).
         //  Welche Achse bewegt den Punkt in welche Richtung? Vorzeichen im Emulator ausprobieren.
+        vx = vx + omegaY*sensitivity*dt
+        vy = vy + omegaX*sensitivity*dt
     }
 
     /**
@@ -92,13 +104,61 @@ class BalanceLogic(
         //  4. Am Rand der Spielfläche hängen bleiben: Der Punkt darf die Fläche nie verlassen
         //  5. Im Kreis? Dann läuft holdTime hoch, sonst beginnt sie bei 0
         //  6. Haltezeit erreicht? Dann ist das Spiel gewonnen
+        if (won) return snapshot()
+
+        val dt = dtSeconds.coerceIn(0f, MAX_DT_SECONDS)
+        elapsed = elapsed + dt
+
+        // 1. Wind
+        nextGustIn = nextGustIn - dt
+        if (nextGustIn <= 0f) {
+            val angle = random.nextFloat() * 2f * PI.toFloat()
+            vx = vx + cos(angle) * wind.impulseDpPerSecond
+            vy = vy+ sin(angle) * wind.impulseDpPerSecond
+            nextGustIn = nextGustInterval()
+        }
+
+        // 2. Reibung
+        val damping = exp(-FRICTION_PER_SECOND * dt)
+        vx = vx*damping
+        vy = vy*damping
+
+        // 3. Position
+        x = x + vx * dt
+        y = y + vy * dt
+
+        // 4. Am Rand hängen bleiben
+        val maxDistance = (arenaRadiusDp - ballRadiusDp).coerceAtLeast(0f)
+        val distance = hypot(x, y)
+        if (distance > maxDistance) {
+            val scale = maxDistance / distance
+            x = x * scale
+            y = y * scale
+            vx = 0f
+            vy = 0f
+        }
+
+        // 5. Timer
+        if (isInsideArena()) holdTime += dt else holdTime = 0f
+
+        // 6. Checken on man gewonnen hat
+        if (holdTime >= config.holdSeconds) won = true
+
         return snapshot()
+    }
+
+    private fun isInsideArena(): Boolean {
+        return hypot(x, y) <= config.targetRadiusDp
+    }
+
+    private fun nextGustInterval(): Float {
+       return  wind.minIntervalSeconds + random.nextFloat() * (wind.maxIntervalSeconds - wind.minIntervalSeconds)
     }
 
     fun snapshot() = BalanceSnapshot(
         x = x,
         y = y,
-        inside = false, // TODO (Teil B): liegt der Punkt im Zielkreis?
+        inside = isInsideArena(), // TODO (Teil B): liegt der Punkt im Zielkreis?
         holdTime = holdTime,
         elapsed = elapsed,
         won = won,

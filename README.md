@@ -56,14 +56,14 @@ Matrikelnummer in der oberen Leiste** zu sehen sind. Tragt in der Tabelle ein, w
 
 | Fall | So ausgelöst (ausfüllen) | Screenshot |
 |---|---|---|
-| Standortrecht verweigert | | |
-| Standortrecht dauerhaft verweigert | | |
-| GPS aus | | |
-| Kein Standort (Timeout) | | |
-| Kamerarecht verweigert | | |
-| Kamerarecht dauerhaft verweigert | | |
-| Kamera abgebrochen | | |
-| Kein Gyroskop (Teil B) | | |
+| Standortrecht verweigert |App öffnen --> Standort abrufen --> verweigern | Fehler_GPS_denied.png |
+| Standortrecht dauerhaft verweigert |Nachdem Standort verweigert --> Standort abrufen --> Standort verweigern | Fehler_GPS_denied_permanently.png |
+| GPS aus |Berechtigung erteilen --> Standort deaktivieren | Fehler_GPS_turned_off.png |
+| Kein Standort (Timeout) | Berechtigung erteilen und Standort aktvieren --> Im Emulator GPS Signal disablen | Fehler_GPS_timeout.png |
+| Kamerarecht verweigert | Kamera öffnen --> verweigern | Fehler_Camera_denied.png |
+| Kamerarecht dauerhaft verweigert | Nachdem Kamera verweigert --> Kamera abrufen --> Kamera verweigern |Fehler_Camera_permanently_denied.png |
+| Kamera abgebrochen | Kamera abrufen --> Berechtigung erteilen --> Abbrechen |Fehler_Camera_aborted.png |
+| Kein Gyroskop (Teil B) | Über Zahnrad deaktivieren --> Sensor Challenge| Fehler_Gyroskop_notAvailable.png |
 
 Tipps: Ein Recht lässt sich mit `adb shell pm revoke <applicationId> <recht>` wieder entziehen.
 „Kein Standort“ bekommt ihr z. B. mit einem Cold Boot des Emulators ohne gesetzte Position.

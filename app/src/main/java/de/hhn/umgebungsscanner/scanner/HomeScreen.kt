@@ -1,6 +1,13 @@
 package de.hhn.umgebungsscanner.scanner
 
+import android.Manifest.permission.ACCESS_COARSE_LOCATION
+import android.Manifest.permission.ACCESS_FINE_LOCATION
+import android.Manifest.permission.CAMERA
+import android.content.ActivityNotFoundException
 import android.graphics.Bitmap
+import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -49,6 +56,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import de.hhn.umgebungsscanner.data.LocationRepository
 import de.hhn.umgebungsscanner.data.LocationResult
+import de.hhn.umgebungsscanner.data.PermissionLogger
+import de.hhn.umgebungsscanner.data.PermissionLogger.PermissionEvent
 import de.hhn.umgebungsscanner.ui.components.FeatureCard
 import de.hhn.umgebungsscanner.ui.components.IconBubble
 import de.hhn.umgebungsscanner.ui.components.NoticeCard
@@ -57,6 +66,8 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
+private val LOCATION_PERMISSIONS = arrayOf(ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION)
+private val CAMERA_PERMISSIONS = arrayOf(CAMERA)
 /**
  * Teil A: Umgebungsscanner.
  *
@@ -73,6 +84,9 @@ fun HomeScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val locationRepository = remember { LocationRepository(context) }
+    val activity = LocalActivity.current
+    val permissionLogger = remember { PermissionLogger(context) }
+    var scanRunning by remember { mutableStateOf(false) }
 
     // Zustand des Scanners. Achtung: remember überlebt das Drehen des Geräts nicht (siehe Bonus).
     var location by remember { mutableStateOf<LocationResult?>(null) }
@@ -91,25 +105,184 @@ fun HomeScreen(
             loadingLocation = false
             // TODO (Teil A): Je nach Ergebnis eine passende Meldung setzen (locationNotice = Notice(...)),
             //  z. B. bei ServicesDisabled mit Button "Standort einschalten".
+            locationNotice = when (result) {
+                is LocationResult.Success -> null
+                LocationResult.NoPermission -> Notice(
+                    title = "Kein Standortrecht",
+                    message = "Die App darf Deinen Standort nicht abfragen.",
+                    action = NoticeAction.REQUEST_LOCATION_PERMISSION,
+                    actionLabel = "Erneut fragen",
+                )
+                LocationResult.ServicesDisabled -> Notice(
+                    title = "Standort ist ausgeschaltet",
+                    message = "Schalte die Standortdienste ein, damit die App deine Position bestimmen kann.",
+                    action = NoticeAction.OPEN_LOCATION_SETTINGS,
+                    actionLabel = "Standort einschalten",
+                )
+                LocationResult.NoFix -> Notice(
+                    title = "Kein Standort gefunden",
+                    message = "Es konnte keine Position ermittelt werden. Versuche es später erneut.",
+                    action = NoticeAction.RETRY_LOCATION,
+                    actionLabel = "Erneut versuchen",
+                )
+                is LocationResult.Failure -> Notice(
+                    title = "Fehler beim Standort",
+                    message = result.reason,
+                    action = NoticeAction.RETRY_LOCATION,
+                    actionLabel = "Erneut versuchen",
+                )
+            }
         }
     }
 
     // TODO (Teil A): Launcher für die Standort-Permission (FINE und COARSE gemeinsam) anlegen.
     //  Im Callback: erteilt -> fetchLocation(), verweigert bzw. dauerhaft verweigert -> passende Meldung.
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+
+        result.forEach { (permission, wasGranted) ->
+            val event = when {
+                wasGranted -> PermissionEvent.ERTEILT
+                activity.isPermanentlyDenied(permission) -> PermissionEvent.DAUERHAFT_VERWEIGERT
+                else -> PermissionEvent.VERWEIGERT
+            }
+            permissionLogger.log(permission, event)
+        }
+
+        val granted = result.values.any { it }
+        when {
+            granted -> fetchLocation()
+            activity.isPermanentlyDenied(*LOCATION_PERMISSIONS) -> {
+                scanRunning = false
+                locationNotice = Notice(
+                    title = "Standortzugriff dauerhaft verweigert",
+                    message = "Du kannst den Zugriff in den App-Einstellungen unter „Berechtigungen“ erlauben.",
+                    action = NoticeAction.OPEN_APP_SETTINGS,
+                    actionLabel = "Einstellungen öffnen",
+                )
+            }
+            else -> {
+                scanRunning = false
+                locationNotice = Notice(
+                    title = "Standortzugriff verweigert",
+                    message = "Die App braucht deinen Standort, um Breiten- und Längengrad anzuzeigen.",
+                    action = NoticeAction.REQUEST_LOCATION_PERMISSION,
+                    actionLabel = "Erneut fragen",
+                )
+            }
+        }
+    }
+
+
 
     // TODO (Teil A): Launcher für die Kamera-Permission und für die Kamera (TakePicturePreview) anlegen.
     //  Abbruch der Kamera liefert null: Meldung zeigen, ein vorhandenes Foto bleibt erhalten.
+    fun requestLocationPermission() {
+        locationNotice = null
+        permissionLogger.log(LOCATION_PERMISSIONS, PermissionEvent.ANGEFRAGT)
+        locationPermissionLauncher.launch(LOCATION_PERMISSIONS)
+    }
+
 
     fun startLocationFlow() {
         // TODO (Teil A): Recht schon da? -> fetchLocation(), sonst Permission anfragen
+        val granted = LOCATION_PERMISSIONS.any { context.isGranted(it) }
+        if (granted) fetchLocation() else requestLocationPermission()
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicturePreview()
+    ) { bitmap ->
+        if (bitmap != null) {
+            photo = bitmap
+            cameraNotice = null
+        } else {
+            cameraNotice = Notice(
+                title = "Aufnahme abgebrochen",
+                message = "Es wurde kein Foto aufgenommen. Ein vorhandenes Foto bleibt erhalten.",
+                action = NoticeAction.RETRY_CAMERA,
+                actionLabel = "Erneut aufnehmen",
+                isError = false,
+            )
+        }
+    }
+
+    fun launchCamera() {
+        if (!context.hasCameraHardware()) {
+            cameraNotice = Notice("Keine Kamera", "Dieses Gerät hat keine Kamera.")
+            return
+        }
+        try {
+            cameraLauncher.launch(null)
+        } catch (e: ActivityNotFoundException) {
+            cameraNotice = Notice("Keine Kamera-App", "Es wurde keine App zum Aufnehmen von Fotos gefunden.")
+        } catch (e: SecurityException) {
+            cameraNotice = Notice(
+                "Kein Kamerazugriff", "Die App darf die Kamera nicht verwenden.",
+                NoticeAction.REQUEST_CAMERA_PERMISSION, "Erneut fragen",
+            )
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val permanentlyDenied = activity.isPermanentlyDenied(CAMERA)
+
+        val event = when {
+            granted -> PermissionEvent.ERTEILT
+            permanentlyDenied -> PermissionEvent.DAUERHAFT_VERWEIGERT
+            else -> PermissionEvent.VERWEIGERT
+        }
+        permissionLogger.log(CAMERA, event)
+
+        when {
+            granted -> launchCamera()
+            permanentlyDenied -> {
+                cameraNotice = Notice(
+                    title = "Kamerazugriff dauerhaft verweigert",
+                    message = "Zugriff in den App-Einstellungen unter „Berechtigungen“ erlauben.",
+                    action = NoticeAction.OPEN_APP_SETTINGS,
+                    actionLabel = "Einstellungen öffnen",
+                )
+            }
+            else -> {
+                cameraNotice = Notice(
+                    title = "Kamerazugriff verweigert",
+                    message = "Ohne Kamerazugriff kann die App kein Foto aufnehmen.",
+                    action = NoticeAction.REQUEST_CAMERA_PERMISSION,
+                    actionLabel = "Erneut fragen",
+                )
+            }
+        }
+    }
+
+    fun requestCameraPermission() {
+        cameraNotice = null
+        permissionLogger.log(CAMERA, PermissionEvent.ANGEFRAGT)
+        cameraPermissionLauncher.launch(CAMERA)
     }
 
     fun startCameraFlow() {
         // TODO (Teil A): Recht schon da? -> Kamera starten, sonst Permission anfragen
+        if (context.isGranted(CAMERA)) launchCamera() else requestCameraPermission()
     }
 
-    fun handleAction(action: NoticeAction?) {
+    fun handleAction(action: NoticeAction?, permissions: Array<String>) {
         // TODO (Teil A): Button in einer Meldung auswerten (erneut fragen, Einstellungen öffnen, ...)
+        when (action) {
+            NoticeAction.REQUEST_LOCATION_PERMISSION -> requestLocationPermission()
+            NoticeAction.RETRY_LOCATION -> fetchLocation()
+            NoticeAction.OPEN_LOCATION_SETTINGS -> context.openLocationSettings()
+            NoticeAction.REQUEST_CAMERA_PERMISSION -> requestCameraPermission()
+            NoticeAction.RETRY_CAMERA -> startCameraFlow()
+            NoticeAction.OPEN_APP_SETTINGS -> {
+                permissionLogger.log(permissions, PermissionEvent.EINSTELLUNGEN_GEOEFFNET)
+                context.openAppSettings()
+            }
+            null -> Unit
+        }
     }
 
     Scaffold(
@@ -177,7 +350,7 @@ fun HomeScreen(
                 onClick = { startLocationFlow() },
             )
             locationNotice?.let { notice ->
-                NoticeCard(notice, onAction = { handleAction(notice.action) }, onDismiss = { locationNotice = null })
+                NoticeCard(notice, onAction = { handleAction(notice.action, LOCATION_PERMISSIONS) }, onDismiss = { locationNotice = null })
             }
 
             FeatureCard(
@@ -187,7 +360,7 @@ fun HomeScreen(
                 onClick = { startCameraFlow() },
             )
             cameraNotice?.let { notice ->
-                NoticeCard(notice, onAction = { handleAction(notice.action) }, onDismiss = { cameraNotice = null })
+                NoticeCard(notice, onAction = { handleAction(notice.action, CAMERA_PERMISSIONS) }, onDismiss = { cameraNotice = null })
             }
 
             FeatureCard(
